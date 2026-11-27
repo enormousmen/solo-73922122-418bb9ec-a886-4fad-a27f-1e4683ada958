@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import time
 
 import pytest
 
@@ -86,14 +85,14 @@ def test_conflict_preset_ends_in_conflict(graph, runner, shas):
     assert kinds[shas["q2"]] == "pass"
 
 
-def test_runner_reads_distinct_commit_files(repo, graph):
+def test_runner_reads_distinct_commit_files(repo, graph, shas, tmp_path):
     """Two shas must yield different extracted content/results."""
-    r = GitArchiveRunner(repo, "/tmp/gsb-test-runner-isolation", delay_min=0)
-    good = r.run(graph.resolve("650ce09"))   # A1 coupon good
-    bad = r.run(graph.resolve("3acd2db"))    # A2 coupon bug
-    assert good.kind == "pass"
-    assert bad.kind == "fail"
+    r = GitArchiveRunner(repo, str(tmp_path / "iso"), delay_min=0)
+    good = r.run(shas["a1"])   # A1 coupon good
+    bad = r.run(shas["a2"])    # A2 coupon bug
+    assert good.kind == "pass", good.output
+    assert bad.kind == "fail", bad.output
     assert any(f["path"] == "shop/coupon.py" for f in good.read_files)
     assert any(f["path"] == "shop/coupon.py" for f in bad.read_files)
-    skip = r.run(graph.resolve("0ddc443"))
-    assert skip.kind == "skip"
+    skip = r.run(shas["d2"])
+    assert skip.kind == "skip", skip.output

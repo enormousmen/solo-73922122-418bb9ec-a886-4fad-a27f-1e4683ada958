@@ -19,21 +19,30 @@ Topology (all side branches start at the same known-good baseline):
     conflict line (separate ref, not ancestor of main):
           └─ Q1(fail) ─ Q2(pass/fix) ─ Q3(fail/regression) [conflict-bad]
 
+    big-file line (separate ref, not ancestor of main), only reachable through
+    the "builtin-big-files" preset.  Exactly two commits sit between the
+    seeds, so both slots immediately extract a 4 MiB archive in parallel;
+    L2 rotates the artifact without refreshing the checksum (fail) while L1
+    passes, and x1 is the known-bad endpoint:
+          └─ L1(pass) ─ L2(fail) ─ x1(fail) [bigfiles-bad]
+
 A main run therefore ends with four possible earliest failures
 ``{A2, B2, D2(skipped), D3}``; the conflict preset has exactly two
 candidate commits between the seeds, so both start immediately and the
 Q1(fail)-ancestor / Q2(pass)-descendant contradiction is guaranteed to be
-measured.
+measured.  The big-file preset exists to exercise the bounded archive
+transfer / extraction path (a several-MiB blob and a hostile tar member) on
+two independent commits at once.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
-
-FIXTURE_VERSION = "v3"
+from typing import Optional
+FIXTURE_VERSION = "v4"
 VERSION_TAG = "fixture-version-" + FIXTURE_VERSION
 
 
@@ -179,6 +188,33 @@ check("shipping", os.path.join("shop", "shipping.py"), check_shipping)
 check("loyalty", os.path.join("shop", "loyalty.py"), check_loyalty)
 check("legacy", os.path.join("shop", "legacy.py"), check_legacy)
 
+
+def check_bigfile():
+    import hashlib
+    payload = os.path.join(ROOT, "assets", "bigdata.bin")
+    manifest = os.path.join(ROOT, "qa", "bigfile.sha256")
+    digest = hashlib.sha256()
+    size = 0
+    with open(payload, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    with open(manifest, "r", encoding="utf-8") as fh:
+        want = fh.read().strip()
+    print("bigdata size=%d sha256=%s" % (size, digest.hexdigest()))
+    assert digest.hexdigest() == want, (
+        "assets/bigdata.bin does not match qa/bigfile.sha256 "
+        "(stale checksum after artifact rebuild)"
+    )
+
+
+# Only commits that ship a large artifact trigger this extra check.
+check("bigfile", os.path.join("assets", "bigdata.bin"), check_bigfile)
+
+
 print("READ qa/run_check.py")
 if failures:
     print("RESULT FAIL: %d contract failure(s)" % len(failures))
@@ -274,6 +310,31 @@ def tier(points):
     return "bronze"
 '''
 
+# --- big-file line: exercises the bounded archive transfer / extraction path.
+BIGDATA_SIZE = 4 * 1024 * 1024  # 4 MiB: large enough to span many pipe reads
+
+
+def bigdata_bytes(marker: bytes) -> bytes:
+    """Deterministic pseudo-binary payload (no huge literal in source)."""
+    seed = hashlib.sha256(marker).digest()
+    block = hashlib.sha256(seed).digest() * 64  # 2048 bytes
+    repeats = BIGDATA_SIZE // len(block)
+    tail = hashlib.sha256(seed + b"tail").digest() * 4
+    return block * repeats + tail[: BIGDATA_SIZE % len(block)]
+
+
+def bigdata_sha256(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+BIGFILE_DOC = """# Large artifact bundle
+
+`assets/bigdata.bin` is a multi-MiB binary artifact shipped with the release
+so the regression page can be exercised with real archive volume.  Its
+checksum is pinned in `qa/bigfile.sha256`; `qa/run_check.py` recomputes it and
+fails when the artifact no longer matches.
+"""
+
 LEGACY_GOOD = '''\
 """Legacy discount kept for old enterprise contracts."""
 
@@ -329,6 +390,12 @@ class RepoBuilder:
         p.write_text(content, encoding="utf-8")
         return self
 
+    def write_bytes(self, rel: str, content: bytes) -> "RepoBuilder":
+        p = self.path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+        return self
+
     def rm(self, rel: str) -> "RepoBuilder":
         p = self.path / rel
         if p.exists():
@@ -364,7 +431,15 @@ def is_builtin_repo(path: os.PathLike | str) -> bool:
          f"refs/tags/{VERSION_TAG}"],
         text=True, capture_output=True,
     )
-    return proc.returncode == 0
+    if proc.returncode != 0:
+        return False
+    # A tag is not enough: the big-file line must actually contain its blobs
+    # (e.g. an interrupted build could leave the tag without them).
+    check = subprocess.run(
+        ["git", "-C", str(p), "cat-file", "-e", "bigfiles-bad:assets/bigdata.bin"],
+        text=True, capture_output=True,
+    )
+    return check.returncode == 0
 
 
 def build_builtin_repo(path: os.PathLike | str, *, force: bool = False) -> str:
@@ -397,7 +472,7 @@ def build_builtin_repo(path: os.PathLike | str, *, force: bool = False) -> str:
     # ---- parallel branch A: coupon bug ----------------------------------
     b.branch("cyberpay")
     b.write("shop/coupon.py", COUPON_GOOD)
-    b.commit("feat(coupon): add WELCOME10 and VIP20 coupons")
+    a1 = b.commit("feat(coupon): add WELCOME10 and VIP20 coupons")
     b.write("shop/coupon.py", COUPON_BAD)
     a2 = b.commit("refactor(coupon): align WELCOME10 with spring campaign")
     b.write("docs/coupon.md", "# Coupons\n\nWELCOME10 / VIP20\n")
@@ -436,6 +511,26 @@ def build_builtin_repo(path: os.PathLike | str, *, force: bool = False) -> str:
     q3 = b.commit("refactor(legacy): double yearly rate for renewals",
                   "conflict-bad")
 
+    # ---- big-file line: bounded archive transfer exercise ----------------
+    # Every revision commits a real multi-MiB artifact (deterministically
+    # generated), so `git archive` carries genuine volume into each worker's
+    # private temporary directory.
+    b.checkout(r2)
+    b.branch("assets")
+    b.write("docs/bigdata.md", BIGFILE_DOC)
+    payload_a = bigdata_bytes(b"seed-A")
+    b.write_bytes("assets/bigdata.bin", payload_a)
+    b.write("qa/bigfile.sha256", bigdata_sha256(payload_a) + "\n")
+    l1 = b.commit("feat(assets): add reproducible large artifact")
+    # Stale checksum on purpose: every later revision is a genuine QA fail.
+    payload_b = bigdata_bytes(b"seed-B")
+    b.write_bytes("assets/bigdata.bin", payload_b)
+    l2 = b.commit("chore(assets): rotate artifact seed for 1.0")
+    payload_c = bigdata_bytes(b"seed-C")
+    b.write_bytes("assets/bigdata.bin", payload_c)
+    x1 = b.commit("chore(assets): ship release candidate artifact",
+                  "bigfiles-bad")
+
     # ---- merge the three feature lines into main --------------------------
     b.checkout("main")
     b.git("merge", "--no-ff", a3, "-m",
@@ -454,8 +549,9 @@ def build_builtin_repo(path: os.PathLike | str, *, force: bool = False) -> str:
     b.checkout("main")
 
     expected = {
-        "r2": r2, "a2": a2, "b2": b2, "d2": d2, "d3": d3,
+        "r2": r2, "a1": a1, "a2": a2, "b2": b2, "d2": d2, "d3": d3,
         "q1": q1, "q2": q2, "q3": q3, "head": h1,
+        "l1": l1, "l2": l2, "x1": x1,
     }
     (target / "BUILTIN_SHAS").write_text(
         "\n".join(f"{k} {v}" for k, v in expected.items()),

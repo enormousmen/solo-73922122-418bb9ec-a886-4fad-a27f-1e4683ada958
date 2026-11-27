@@ -23,6 +23,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
         WORK_ROOT=os.environ.get("WORK_ROOT", "/tmp/gsb-bisect/work"),
         DELAY_MIN=float(os.environ.get("TEST_DELAY_MIN", "0.5")),
         DELAY_MAX=float(os.environ.get("TEST_DELAY_MAX", "1.4")),
+        PREPARE_TIMEOUT=float(os.environ.get("PREPARE_TIMEOUT", "30")),
+        QA_TIMEOUT=float(os.environ.get("QA_TIMEOUT", "60")),
         AUTO_BUILD_FIXTURE=True,
         TESTING=False,
     )
@@ -44,6 +46,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
             app.config["WORK_ROOT"],
             delay_min=app.config["DELAY_MIN"],
             delay_max=app.config["DELAY_MAX"],
+            timeout=app.config["QA_TIMEOUT"],
+            prepare_timeout=app.config["PREPARE_TIMEOUT"],
         )
     # Process-wide guarantee: never more than two real tests at once.
     runner = GlobalSlotGate(runner, slots=2)

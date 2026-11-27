@@ -154,6 +154,96 @@ def test_real_conflict_round_over_api(real_client):
     assert kinds[pair["pass"]] == "pass"
 
 
+def test_bigfile_preset_is_listed(real_client):
+    hist = real_client.get("/api/history").get_json()
+    ids = [p["id"] for p in hist["presets"]]
+    assert "builtin-big-files" in ids
+    preset = next(p for p in hist["presets"] if p["id"] == "builtin-big-files")
+    assert preset["bad"] == "bigfiles-bad"
+    assert preset["good"] == "baseline-good"
+    assert any(c["sha"] == preset["bad"] or
+               any(r in ("bigfiles-bad", "tag:bigfiles-bad") for r in c["refs"])
+               for c in hist["commits"])
+
+
+def test_bigfile_round_over_api(real_client, real_repo):
+    r = real_client.post("/api/sessions",
+                         json={"bad": "bigfiles-bad", "good": "baseline-good"})
+    assert r.status_code == 201, r.get_data(as_text=True)
+    created = r.get_json()
+    # Two 4 MiB archives are extracted in parallel from the start.
+    assert created["active_count"] == 2
+    sid = created["id"]
+    snap, max_active = _wait(real_client, sid)
+    assert snap["status"] == "complete"
+    assert max_active == 2
+    assert snap["counts"]["tested"] == 2
+    assert snap["counts"]["prep_errors"] == 0
+    kinds = {j["sha"]: j["kind"] for j in snap["jobs"]}
+    assert sorted(kinds.values()) == ["fail", "pass"]
+    # Every detail keeps the "which files this run read" evidence.
+    assert all(j["read_files"] for j in snap["jobs"])
+
+
+class FailingPrepRunner:
+    """Fails preparation for one sha, measures the other normally."""
+
+    def __init__(self, bad_sha):
+        self.bad_sha = bad_sha
+
+    def __call__(self, sha):
+        class R:
+            pass
+
+        r = R()
+        r.read_files = []
+        r.workdir = ""
+        r.duration = 0.01
+        if sha == self.bad_sha:
+            r.kind = "error"
+            r.failure_stage = "error"
+            r.output = "[runner] 准备阶段失败：git archive failed"
+        else:
+            r.kind = "pass"
+            r.failure_stage = None
+            r.output = "ok"
+        return r
+
+
+def test_preparation_error_is_visible_separately_in_api(tmp_path):
+    graph = linear_graph()
+    # "c" fails preparation; "b" passes; the other job proceeds normally.
+    app = create_app({
+        "TESTING": True,
+        "GRAPH": graph,
+        "RUNNER": FailingPrepRunner("c"),
+        "AUTO_BUILD_FIXTURE": False,
+    })
+    c = app.test_client()
+    r = c.post("/api/sessions", json={"bad": "bad", "good": "g"})
+    assert r.status_code == 201
+    sid = r.get_json()["id"]
+    deadline = time.time() + 10
+    snap = None
+    while time.time() < deadline:
+        snap = c.get(f"/api/sessions/{sid}").get_json()
+        if snap["status"] in ("complete", "conflict"):
+            break
+        time.sleep(0.02)
+    assert snap["status"] == "complete"
+    node = snap["nodes"]["c"]
+    assert node["state"] == "error"
+    assert node["fact"]["kind"] == "error"
+    assert node["fact"]["failure_stage"] == "error"
+    assert snap["counts"]["prep_errors"] == 1
+    assert snap["counts"]["qa_errors"] == 0
+    # A preparation error gives no deduction: "b" and "a" are still open.
+    assert snap["nodes"]["b"]["state"] in ("test-pass", "deduced-pass", "pending")
+    assert snap["nodes"]["a"]["state"] in ("pending", "deduced-pass", "test-pass")
+    events = "\n".join(e["text"] for e in snap["events"])
+    assert "准备出错" in events
+
+
 class TrackingRunner:
     def __init__(self):
         self.active = 0

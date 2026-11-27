@@ -1,13 +1,15 @@
 """Against a running server: verify page, concurrency over real HTTP, outcomes.
 
-Usage: python live_smoke.py [base_url]
+Usage: python live_smoke.py [base_url] [--big-files]
 """
 import sys
 import time
 
 import requests
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5055"
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+FLAGS = {a for a in sys.argv[1:] if a.startswith("--")}
+BASE = ARGS[0] if ARGS else "http://127.0.0.1:5055"
 
 
 def wait_health(timeout=30):
@@ -58,7 +60,8 @@ def main():
     hist = requests.get(BASE + "/api/history", timeout=5).json()
     print("history commits:", len(hist["commits"]), "presets:",
           [p["id"] for p in hist["presets"]])
-    assert len(hist["commits"]) >= 19
+    assert len(hist["commits"]) >= 22
+    assert "builtin-big-files" in [p["id"] for p in hist["presets"]]
 
     # validation error path
     r = requests.post(BASE + "/api/sessions",
@@ -106,6 +109,29 @@ def main():
     print("candidates:", cands)
     print("counts:", d["counts"])
     assert len(d["candidates"]) == 4
+
+    # ---------------- big-file scenario (two 4 MiB archives at once) ------
+    if "--big-files" in FLAGS:
+        t0 = time.time()
+        r = requests.post(BASE + "/api/sessions",
+                          json={"bad": "bigfiles-bad", "good": "baseline-good"},
+                          timeout=5)
+        assert r.status_code == 201, r.text
+        sid = r.json()["id"]
+        d, mx, viol, first_two = wait_terminal(sid, [])
+        print(f"\n[big-files] {d['status']} in {time.time()-t0:.1f}s; "
+              f"max_active={mx}; first pair={first_two}; violations={viol}")
+        assert viol == [] and mx == 2
+        assert first_two and len(first_two) == 2
+        assert d["status"] == "complete"
+        assert d["counts"]["tested"] == 2
+        assert d["counts"]["prep_errors"] == 0
+        kinds = sorted(j["kind"] for j in d["jobs"])
+        assert kinds == ["fail", "pass"], kinds
+        assert all(j["read_files"] for j in d["jobs"])
+        assert any(f["path"] == "assets/bigdata.bin"
+                   for j in d["jobs"] for f in j["read_files"])
+
     print("\nLIVE_SMOKE_OK")
 
 

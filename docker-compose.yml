@@ -17,6 +17,10 @@ services:
       # TEST_DELAY_MIN=0 TEST_DELAY_MAX=0 docker compose up
       TEST_DELAY_MIN: "${TEST_DELAY_MIN:-0.5}"
       TEST_DELAY_MAX: "${TEST_DELAY_MAX:-1.4}"
+      # Separate deadline for preparing a job's workspace (git archive +
+      # extraction); independent of QA_TIMEOUT which bounds the QA process.
+      PREPARE_TIMEOUT: "${PREPARE_TIMEOUT:-30}"
+      QA_TIMEOUT: "${QA_TIMEOUT:-60}"
     volumes:
       - history-data:/data
     restart: unless-stopped

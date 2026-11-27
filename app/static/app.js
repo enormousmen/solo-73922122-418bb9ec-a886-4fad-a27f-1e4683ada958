@@ -13,7 +13,8 @@ const STATE_LABEL = {
   "deduced-pass": "推导通过",
   running: "实测中",
   skip: "跳过·未知",
-  error: "出错·未知",
+  error: "准备出错·未知",
+  "error-qa": "QA 出错·未知",
   pending: "待补测",
   outside: "区间外",
   unknown: "未知",
@@ -37,6 +38,24 @@ function esc(s) {
 }
 
 function short(sha) { return sha ? sha.slice(0, 7) : "?"; }
+
+/* Error facts carry a failure_stage: "error" = workspace preparation failed
+ * (QA never ran), "qa" = QA ran but produced no verdict. */
+function stateLabel(n) {
+  if (!n || !n.state) return "";
+  if (n.state === "error") {
+    const stage = n.fact && n.fact.failure_stage;
+    return stage === "qa" ? STATE_LABEL["error-qa"] : STATE_LABEL.error;
+  }
+  return STATE_LABEL[n.state] || n.state;
+}
+
+function stateBadgeClass(n) {
+  if (n && n.state === "error" && n.fact && n.fact.failure_stage === "qa") {
+    return "error error-qa";
+  }
+  return n ? n.state : "";
+}
 
 function ancestorSet(sha) {
   const out = new Set();
@@ -230,6 +249,7 @@ const STATE_HEX = {
   running: "#2e6be6",
   skip: "#b54708",
   error: "#b54708",
+  "error-qa": "#b54708",
   pending: "#98a2b3",
   outside: "#d0d5dd",
   idle: "#98a2b3",
@@ -320,8 +340,10 @@ function renderGraph() {
     const isCand = n && n.is_candidate;
     const isConflict = n && n.is_conflict;
     const isOpen = expanded.has(c.sha);
+    const stageCls = (n && n.state === "error" && n.fact)
+      ? `state-error-${n.fact.failure_stage === "qa" ? "qa" : "prep"}` : "";
     const rowCls = [
-      "commit-row", `state-${state}`,
+      "commit-row", `state-${state}`, stageCls,
       isCand ? "candidate-row" : "",
       isConflict ? "conflict-row" : "",
       isOpen ? "expanded" : "",
@@ -335,9 +357,9 @@ function renderGraph() {
 
     let badges = "";
     if (n) {
-      badges += `<span class="badge ${state}">${
+      badges += `<span class="badge ${stateBadgeClass(n)}">${
         state === "running" ? '<span class="spinner"></span>' : ""
-      }${esc(STATE_LABEL[state] || state)}</span>`;
+      }${esc(stateLabel(n))}</span>`;
       if (isCand) badges += `<span class="badge candidate-badge">可能最早失败</span>`;
       if (isConflict) badges += `<span class="badge conflict-badge">冲突提交</span>`;
     }
@@ -350,6 +372,12 @@ function renderGraph() {
     }
     if (n && n.fact && n.fact.kind === "skip") {
       why += `<span class="why">跳过按未知处理，不产生推导</span>`;
+    }
+    if (n && n.state === "error") {
+      const stage = n.fact && n.fact.failure_stage;
+      why += stage === "qa"
+        ? `<span class="why">QA 已运行但未给出结论，按未知处理，不产生推导</span>`
+        : `<span class="why">工作区准备失败（归档/解包/超时），QA 未运行，按未知处理</span>`;
     }
 
     const detail = isOpen ? renderDetail(c, n) : "";
@@ -419,6 +447,12 @@ function renderDetail(c, n) {
   const canRetry = session && session.status === "running" &&
     n.fact && (n.fact.kind === "skip" || n.fact.kind === "error");
   const parentText = (c.parents || []).map((p) => short(p)).join("、") || "（根提交）";
+  let stageNote = "";
+  if (n && n.fact && n.fact.kind === "error") {
+    stageNote = n.fact.failure_stage === "qa"
+      ? `<div class="stage-note qa" data-testid="stage-note">结论：QA 失败/出错（QA 已运行，但没有给出通过/失败/跳过结论）——本次按未知处理。</div>`
+      : `<div class="stage-note prep" data-testid="stage-note">结论：工作区准备出错（git archive / 解包 / 准备超时）——QA 未运行，本次按未知处理，不能据此推断其他提交。</div>`;
+  }
   return `
     <div class="commit-detail" data-testid="commit-detail" onclick="event.stopPropagation()">
       <div class="detail-meta">
@@ -426,6 +460,7 @@ function renderDetail(c, n) {
         <span>父提交：${esc(parentText)}</span>
         <span>${esc(c.date || "")}</span>
       </div>
+      ${stageNote}
       <div class="detail-actions">
         <button class="btn tiny" data-set-role="bad" data-sha="${c.sha}">设为已知失败端点</button>
         <button class="btn tiny" data-set-role="good" data-sha="${c.sha}">设为已通过祖先</button>
@@ -488,7 +523,7 @@ function renderActiveJobs() {
           <span>${esc(c ? c.subject : "")}</span>
           <span class="jelapsed">${j.elapsed}s</span>
         </div>
-        <div class="jfiles">正在解出 ${esc(j.sha)} 的文件并执行 qa/run_check.py… 独立临时目录</div>
+        <div class="jfiles">顺序：流式解出该提交文件到独立临时目录 → 成功后运行 qa/run_check.py</div>
         ${files ? `<div class="jfiles">已读取：${esc(files)}</div>` : ""}
       </div>`;
   }).join("");
@@ -501,6 +536,12 @@ function renderStats() {
   set("#stat-pass", c && c.passed);
   set("#stat-fail", c && c.failed);
   set("#stat-skip", c ? c.skipped + c.errors : null);
+  const el = $("#stat-skip-note");
+  if (el) {
+    el.textContent = c
+      ? `准备出错 ${c.prep_errors || 0} · QA 出错 ${c.qa_errors || 0}`
+      : "跳过/出错";
+  }
   set("#stat-dpass", c && c.deduced_pass);
   set("#stat-dfail", c && c.deduced_fail);
 }
@@ -521,7 +562,9 @@ function renderCandidates() {
     } else if (n.state === "skip") {
       reason = "该提交实测被跳过（按未知处理），祖先中无失败事实：它或其直接后代都可能是最早失败点。";
     } else if (n.state === "error") {
-      reason = "该提交实测出错（按未知处理），仍可能是最早失败点，可展开后手动重测。";
+      reason = (n.fact && n.fact.failure_stage === "qa")
+        ? "该提交 QA 出错（按未知处理），仍可能是最早失败点，可展开后手动重测。"
+        : "该提交工作区准备出错（QA 未运行，按未知处理），仍可能是最早失败点，可展开后手动重测。";
     } else if (n.state === "running") {
       reason = "正在实测；在结果出来之前仍属于可能的最早失败提交。";
     } else {
@@ -535,7 +578,7 @@ function renderCandidates() {
           <div class="cline1">
             <span class="sha">${esc(short(sha))}</span>
             <span class="csubj">${esc(c.subject || "")}</span>
-            <span class="badge ${n.state}">${esc(STATE_LABEL[n.state] || n.state || "")}</span>
+            <span class="badge ${stateBadgeClass(n)}">${esc(stateLabel(n))}</span>
           </div>
           <div class="creason">${esc(reason)}</div>
         </div>

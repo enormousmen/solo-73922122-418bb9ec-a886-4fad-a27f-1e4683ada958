@@ -20,6 +20,8 @@ ENV PYTHONUNBUFFERED=1 \
     WORK_ROOT=/tmp/gsb-bisect/work \
     TEST_DELAY_MIN=0.5 \
     TEST_DELAY_MAX=1.4 \
+    PREPARE_TIMEOUT=30 \
+    QA_TIMEOUT=60 \
     PORT=5000
 
 RUN mkdir -p /data /tmp/gsb-bisect/work

@@ -28,6 +28,17 @@ PRESETS = [
             "开跑；实测得到祖先失败、后代通过，本轮以冲突结束。"
         ),
     },
+    {
+        "id": "builtin-big-files",
+        "label": "大文件归档：并行解包 4 MiB 制品",
+        "bad": "bigfiles-bad",
+        "good": "baseline-good",
+        "description": (
+            "每个提交都携带 4 MiB 二进制制品，归档经固定上限的内存缓冲流式"
+            "传送并解到各任务自己的临时目录；两个槽位并行实测，QA 会校验"
+            "制品 SHA-256。"
+        ),
+    },
 ]
 
 

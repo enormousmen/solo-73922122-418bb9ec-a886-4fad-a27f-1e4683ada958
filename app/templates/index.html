@@ -43,9 +43,11 @@
       <div id="form-error" class="form-error hidden" data-testid="form-error"></div>
       <p class="rule-hint">
         规则：最多同时跑 <b>2</b> 个实测，每个任务用 <code>git archive &lt;sha&gt;</code>
-        解出<b>该提交自己的文件</b>再跑 QA；有空位就补测“未尝试且推不出结果”的提交。
+        把<b>该提交自己的文件</b>流式解到独立临时目录（内存缓冲固定上限、不落整份 tar），
+        归档完整解出后才跑 QA；准备有单独时限，失败/超时先结束进程并清理目录再归还槽位。
+        有空位就补测“未尝试且推不出结果”的提交。
         <b class="t-pass">通过 ⇒ 祖先通过</b>，<b class="t-fail">失败 ⇒ 后代失败</b>，
-        <b class="t-skip">跳过 = 未知</b>。
+        <b class="t-skip">跳过 / 出错 = 未知</b>。
       </p>
     </div>
 
@@ -59,6 +61,7 @@
           <span><i class="dot deduced-pass"></i>推导通过</span>
           <span><i class="dot running"></i>实测中</span>
           <span><i class="dot skip"></i>跳过/未知</span>
+          <span><i class="dot error"></i>准备出错/QA 出错</span>
           <span><i class="dot candidate"></i>最早失败候选</span>
           <span><i class="dot conflict"></i>冲突提交</span>
         </div>
@@ -89,7 +92,7 @@
         <div class="stat"><b id="stat-tested">–</b><span>已实测</span></div>
         <div class="stat p"><b id="stat-pass">–</b><span>实测通过</span></div>
         <div class="stat f"><b id="stat-fail">–</b><span>实测失败</span></div>
-        <div class="stat s"><b id="stat-skip">–</b><span>跳过/出错</span></div>
+        <div class="stat s"><b id="stat-skip">–</b><span id="stat-skip-note">跳过/出错</span></div>
         <div class="stat dp"><b id="stat-dpass">–</b><span>推导通过</span></div>
         <div class="stat df"><b id="stat-dfail">–</b><span>推导失败</span></div>
       </div>

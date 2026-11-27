@@ -52,6 +52,9 @@ class Fact:
     read_files: List[dict] = field(default_factory=list)
     duration: float = 0.0
     attempts: int = 1
+    # For kind == error: "error" = workspace preparation failed (archive
+    # transfer / extraction / deadline), "qa" = QA really ran and errored.
+    failure_stage: Optional[str] = None
 
 
 @dataclass
@@ -65,6 +68,7 @@ class Job:
     read_files: List[dict] = field(default_factory=list)
     duration: float = 0.0
     workdir: str = ""
+    failure_stage: Optional[str] = None
 
     def to_json(self, now: float) -> dict:
         return {
@@ -75,6 +79,7 @@ class Job:
             "running": self.finished_at is None,
             "elapsed": round((self.finished_at or now) - self.started_at, 2),
             "kind": self.kind,
+            "failure_stage": self.failure_stage,
             "output": self.output,
             "read_files": self.read_files,
             "duration": round(self.duration, 3),
@@ -340,6 +345,13 @@ class BisectSession:
             read_files = getattr(result, "read_files", []) or []
             duration = float(getattr(result, "duration", 0.0) or 0.0)
             workdir = getattr(result, "workdir", "") or ""
+            stage = getattr(result, "failure_stage", None)
+            if kind != ERROR:
+                stage = None
+            elif stage not in ("error", "qa"):
+                # Unknown error origin: no pass/fail/skip verdict was produced,
+                # so it is reported as a QA-stage error (the UI says "QA 出错").
+                stage = "qa"
 
             if job is not None:
                 job.finished_at = now
@@ -348,19 +360,27 @@ class BisectSession:
                 job.read_files = read_files
                 job.duration = duration
                 job.workdir = workdir
+                job.failure_stage = stage
             self.inflight.discard(sha)
 
             attempt_no = len(self.jobs.get(sha, []))
             self.facts[sha] = Fact(
                 kind=kind, source="test", at=now, output=output[-4000:],
                 read_files=read_files, duration=duration, attempts=attempt_no,
+                failure_stage=stage,
             )
 
-            label = {PASS: "通过", FAIL: "失败", SKIP: "跳过（未知）",
-                     ERROR: "测试出错（未知）"}[kind]
+            if kind == ERROR and stage == "error":
+                label = "准备出错（工作区未就绪，QA 未运行；未知）"
+            elif kind == ERROR:
+                label = "QA 出错（测试已运行但未给出结论；未知）"
+            else:
+                label = {PASS: "通过", FAIL: "失败", SKIP: "跳过（未知）"}[kind]
             level = {"pass": "success", "fail": "danger", "skip": "warn",
                      "error": "warn"}[kind]
-            self._event(level, f"实测完成 {self._short(sha)}：{label}")
+            self._event(level, f"实测完成 {self._short(sha)}：{label}"
+                               + ("；不能据此推断其他提交"
+                                  if kind in (SKIP, ERROR) else ""))
 
             # Conflict evaluation uses every known / measured fact.
             self.conflicts = find_conflicts(self.graph, self.facts)
@@ -478,6 +498,10 @@ class BisectSession:
                               and f.source != "known"),
                 "skipped": sum(1 for f in self.facts.values() if f.kind == SKIP),
                 "errors": sum(1 for f in self.facts.values() if f.kind == ERROR),
+                "prep_errors": sum(1 for f in self.facts.values()
+                                   if f.kind == ERROR and f.failure_stage == "error"),
+                "qa_errors": sum(1 for f in self.facts.values()
+                                 if f.kind == ERROR and f.failure_stage == "qa"),
                 "deduced_pass": len(pass_implies - {s for s, f in self.facts.items()
                                                     if f.kind == PASS}),
                 "deduced_fail": len(fail_implies - {s for s, f in self.facts.items()
@@ -566,6 +590,7 @@ class BisectSession:
                 "read_files": fact.read_files,
                 "duration": round(fact.duration, 3),
                 "attempts": fact.attempts,
+                "failure_stage": fact.failure_stage,
             },
             "last_job": last_job.to_json(now) if last_job else None,
             "active_jobs": active_jobs,
@@ -578,6 +603,9 @@ class _ErrorResult:
     read_files: List[dict] = []
     duration = 0.0
     workdir = ""
+    # A runner crash means the workspaces/QA never produced a result at all;
+    # that is a preparation-side failure, not a QA verdict.
+    failure_stage = "error"
 
     def __init__(self, output: str):
         self.output = output

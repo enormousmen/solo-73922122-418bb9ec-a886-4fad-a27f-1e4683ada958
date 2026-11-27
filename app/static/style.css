@@ -158,6 +158,12 @@ code { font-family: var(--mono); font-size: 12px; background: #eef1f7;
 .badge.deduced-pass { background: var(--dpass-bg); color: #067647; border: 1px dashed var(--dpass); }
 .badge.running { background: var(--run-bg); color: var(--run); }
 .badge.skip, .badge.error { background: var(--skip-bg); color: var(--skip); }
+.badge.error.error-qa { background: #f2f4f7; color: #475467; border: 1px dashed #98a2b3; }
+.commit-row.state-error-prep { background-image: linear-gradient(90deg, rgba(181,71,8,.07), transparent 45%); }
+.commit-row.state-error-qa { background-image: linear-gradient(90deg, rgba(152,162,179,.10), transparent 45%); }
+.stage-note { font-size: 12px; border-radius: 8px; padding: 7px 11px; margin: 0 0 8px; }
+.stage-note.prep { background: var(--skip-bg); color: #93400a; border: 1px solid #fedf89; }
+.stage-note.qa { background: #f2f4f7; color: #475467; border: 1px solid #d0d5dd; }
 .badge.pending { background: #f2f4f7; color: #475467; border: 1px solid #e4e7ec; }
 .badge.outside { background: transparent; color: #98a2b3; }
 .badge.candidate-badge { background: var(--candidate-bg); color: var(--candidate);
